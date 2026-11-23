@@ -1,3 +1,5 @@
+local bundledSources = {
+["Neverlose-SEWH.luau"]=[==[
 local entryEnvironment = getfenv()
 local runtime = rawget(entryEnvironment, "NeverloseRuntime")
 if type(runtime) ~= "table" then runtime = nil end
