@@ -706,7 +706,7 @@ local savedRagdollStates
 local lastRagdollSync = 0
 local localToolsModule
 local localCooldownSupported, healthSupported = false, false
-local farmAim, espZombies, minesweeper, defense, fallbackVisuals, worldVisuals
+local farmAim, espZombies, minesweeper, defense, fallbackVisuals, worldVisuals, menuLayout
 local cooldownToggle, gearStatusLabel
 local instantPromptToggle
 local promptOverrides = {}
@@ -1249,7 +1249,7 @@ local function cleanup()
     finish("Prompts",setInstantPrompts,false)
     for _,connection in ipairs(connections)do finish("Connection",function()connection:Disconnect()end)end
     table.clear(connections)
-    for _,addon in pairs({defense=defense,cosmetics=fallbackVisuals,aim=farmAim,esp=espZombies,minesweeper=minesweeper,visual=worldVisuals})do
+    for _,addon in pairs({defense=defense,cosmetics=fallbackVisuals,aim=farmAim,esp=espZombies,minesweeper=minesweeper,visual=worldVisuals,layout=menuLayout})do
         if type(addon.cleanup)=="function"then finish("Feature",addon.cleanup)end
     end
     finish("Flight",stopFlight)
@@ -1357,6 +1357,12 @@ local function initialize()
     window.Gui:SetAttribute("Version", "1.0.0")
     if UI.LastConfig and UI.Configs[UI.LastConfig] then window:_SetConfig(UI.LastConfig) end
     connect(window.Gui.Destroying, cleanup)
+    if mobileDevice then
+        menuLayout=addon("Mobile menu layout",function()
+            local make=assert(loadfile("Neverlose-menu-layout.luau"))
+            return make()({window=window,input=Input,run=RunService,world=workspace,http=HttpService,player=player})
+        end)
+    end
     if compat then compat:attachWindow(window,{toggleFlight=function()setFlying(not state.flying)end}) end
 
     if game.PlaceId == 16991287194 then
@@ -1642,6 +1648,15 @@ local function initialize()
         window:_ApplyScale()
     end})
     appearance:AddToggle({Name = "Hotkey list", Flag = "hotkey_hud", Default = true, Callback = function(value) window:SetHud("Hotkeys", value) end})
+    if menuLayout then
+        local layoutGroup=settingsTab:AddGroup("Mobile menu layout","Right")
+        local prefs=menuLayout.get()
+        local sizeControl=layoutGroup:AddSlider({Name="Menu size (%)",Min=55,Max=100,Default=prefs.zoom*100,Increment=1,Callback=function(value)menuLayout.setZoom(value/100)end})
+        local lockControl=layoutGroup:AddToggle({Name="Lock menu position",Default=prefs.locked,Callback=menuLayout.setLocked})
+        layoutGroup:AddButton({Name="Reset menu layout",Callback=menuLayout.reset})
+        layoutGroup:AddParagraph({Title="Touch controls",Text="Drag Move or Size above the menu. Lock stops moving and resizing; Unlock enables them again. Layout saves automatically when file storage is available."})
+        menuLayout.onChanged=function(value)sizeControl:Set(value.zoom*100,true);lockControl:Set(value.locked,true)end
+    end
     local starter = settingsTab:AddGroup("Starter preset", "Left")
     starter:AddParagraph({Title = "Neverlose Balanced", Text = "Ready to play: player silent aim, zombie aim with prediction, ESP/chams, stamina and HP assistance, local cooldown bypass, instant pickup, anti-AFK and Minesweeper hints. Flight, farming and cosmetic effects stay manual."})
     starter:AddButton({Name = "Load Neverlose Balanced", Callback = function()
@@ -2133,13 +2148,13 @@ local Library do
     local Themes = {
         ["Preset"] = {
             ["AccentGradient"] = FromRGB(0, 195, 255),
-            ["Background 2"] = FromRGB(10, 10, 12),
-            ["Background"] = FromRGB(12, 12, 14),
+            ["Background 2"] = FromRGB(8, 6, 31),
+            ["Background"] = FromRGB(16, 6, 43),
             ["Text"] = FromRGB(235, 235, 235),
             ["Outline"] = FromRGB(25, 25, 28),
-            ["Section Top"] = FromRGB(28, 27, 31),
-            ["Section Background"] = FromRGB(10, 10, 12),
-            ["Section Background 2"] = FromRGB(14, 14, 16),
+            ["Section Top"] = FromRGB(23, 15, 54),
+            ["Section Background"] = FromRGB(19, 11, 48),
+            ["Section Background 2"] = FromRGB(23, 15, 54),
             ["Accent"] = FromRGB(0, 116, 224),
             ["Element"] = FromRGB(16, 16, 18)
         }
@@ -2478,6 +2493,7 @@ local Library do
             }
 
             local BeginResizing = function(Side)
+                if Gui:GetAttribute("NeverloseLayoutManaged")then return end
                 Resizing = true
                 CurrentSide = Side
 
@@ -4293,11 +4309,13 @@ local Library do
                 local StartPosition
 
                 local Set = function(Input)
+                    if Gui:GetAttribute("NeverloseLayoutManaged")then Dragging=false;return end
                     local DragDelta = Input.Position - DragStart
                     Items["MainFrame"]:Tween(TweenInfo.new(0.16, Enum.EasingStyle.Quart, Enum.EasingDirection.Out), {Position = UDim2New(StartPosition.X.Scale, StartPosition.X.Offset + DragDelta.X, StartPosition.Y.Scale, StartPosition.Y.Offset + DragDelta.Y)})
                 end
 
                 Items["MainFrame"]:Connect("InputBegan", function(Input)
+                    if Gui:GetAttribute("NeverloseLayoutManaged")then return end
                     if Input.UserInputType == Enum.UserInputType.MouseButton1 or Input.UserInputType == Enum.UserInputType.Touch then
                         if Dragging and DragInput and Input~=DragInput then return end
                         Dragging = true
@@ -4315,6 +4333,7 @@ local Library do
                 end)
 
                 Items["LeftTabs"]:Connect("InputBegan", function(Input)
+                    if Gui:GetAttribute("NeverloseLayoutManaged")then return end
                     if Input.UserInputType == Enum.UserInputType.MouseButton1 or Input.UserInputType == Enum.UserInputType.Touch then
                         if Dragging and DragInput and Input~=DragInput then return end
                         Dragging = true
@@ -12005,6 +12024,195 @@ return function(env)
     return api
 end
 ]=],
+["Neverlose-menu-layout.luau"]=[=[
+return function(env)
+    local window=env.window
+    local input,run,world,http=env.input,env.run,env.world,env.http
+    local read,write,mkdir=env.readfile or readfile,env.writefile or writefile,env.makefolder or makefolder
+    local create=env.create or Instance.new
+    local path="Neverlose/SEWH/"..tostring(env.player.UserId).."/layout.json"
+    local prefs={zoom=1,x=.5,y=.5,locked=false}
+    local connections={}
+    local managedFrames={}
+    local disposed,busy=false,false
+    local gesture,rectangle
+    local api={onChanged=function(_prefs)end}
+    local function finite(value)return type(value)=="number"and value==value and math.abs(value)<math.huge end
+    local function viewport()
+        local camera=world.CurrentCamera
+        return camera and camera.ViewportSize or Vector2.new(1280,720)
+    end
+    if type(read)=="function"then
+        local ok,raw=pcall(read,path)
+        if ok then
+            local valid,data=pcall(http.JSONDecode,http,raw)
+            if valid and type(data)=="table"then
+                if finite(data.zoom)then prefs.zoom=math.clamp(data.zoom,.55,1)end
+                if finite(data.x)then prefs.x=math.clamp(data.x,0,1)end
+                if finite(data.y)then prefs.y=math.clamp(data.y,0,1)end
+                if type(data.locked)=="boolean"then prefs.locked=data.locked end
+            end
+        end
+    end
+    local function save()
+        if type(write)~="function"then return false end
+        local ok=pcall(function()
+            if type(mkdir)=="function"then mkdir(path:match("^(.*)/"))end
+            write(path,http:JSONEncode(prefs))
+        end)
+        api.persisted=ok
+        return ok
+    end
+    local function connect(signal,fn)
+        local connection=signal:Connect(fn);connections[#connections+1]=connection;return connection
+    end
+    local function put(class,parent,properties)
+        local object=create(class)
+        for key,value in pairs(properties)do object[key]=value end
+        object.Parent=parent
+        return object
+    end
+    local gui=put("ScreenGui",env.player:FindFirstChildOfClass("PlayerGui"),{Name="NeverloseMenuLayout",ResetOnSpawn=false,IgnoreGuiInset=true,DisplayOrder=3000})
+    pcall(function()gui.ScreenInsets=Enum.ScreenInsets.None;gui.ClipToDeviceSafeArea=false end)
+    local bar=put("Frame",gui,{Name="LayoutBar",AnchorPoint=Vector2.new(.5,1),Size=UDim2.fromOffset(248,44),BackgroundTransparency=1,Visible=false})
+    local buttons={}
+    for index,name in ipairs({"Move","Size","Lock","Reset"})do
+        local button=put("TextButton",bar,{Name=name,Text=name,Size=UDim2.fromOffset(59,44),Position=UDim2.fromOffset((index-1)*63,0),BackgroundColor3=Color3.fromRGB(24,30,41),TextColor3=Color3.fromRGB(228,238,250),TextSize=13,Font=Enum.Font.GothamMedium,BorderSizePixel=0,AutoButtonColor=true,Active=true})
+        put("UICorner",button,{CornerRadius=UDim.new(0,8)})
+        buttons[name]=button
+    end
+    local function surface()
+        if type(window.GetMenuSurface)=="function"then return window:GetMenuSurface()end
+        return {frame=window.Main,scale=window.Scale,side=0,gui=window.Gui}
+    end
+    local function paint()
+        buttons.Lock.Text=prefs.locked and "Unlock"or"Lock"
+        buttons.Lock.BackgroundColor3=prefs.locked and Color3.fromRGB(54,89,145)or Color3.fromRGB(24,30,41)
+        buttons.Move.TextTransparency=prefs.locked and .55 or 0
+        buttons.Size.TextTransparency=prefs.locked and .55 or 0
+        buttons.Move.AutoButtonColor=not prefs.locked;buttons.Size.AutoButtonColor=not prefs.locked
+        api.onChanged(table.clone(prefs))
+    end
+    local oldFit=window._ApplyScale
+    local function apply()
+        local current=surface()
+        if not current or not current.frame or not current.scale then return end
+        local frame,scale=current.frame,current.scale
+        local view=viewport()
+        local side=current.side or 0
+        local width,height=frame.Size.X.Offset+side,frame.Size.Y.Offset
+        if width<=0 or height<=0 then return end
+        local base=frame==window.Main and tonumber(window._fit)or tonumber(scale.Scale)
+        base=base or 1
+        local limit=math.max(.05,math.min(base,(view.X-16)/width,(view.Y-76)/height))
+        local factor=limit*prefs.zoom
+        scale.Scale=factor
+        if frame==window.Main then window._fit=factor end
+        local size=Vector2.new(width*factor,height*factor)
+        local x=math.clamp(prefs.x*view.X,size.X*.5+8,math.max(size.X*.5+8,view.X-size.X*.5-8))
+        local y=math.clamp(prefs.y*view.Y,size.Y*.5+56,math.max(size.Y*.5+56,view.Y-size.Y*.5-8))
+        frame.AnchorPoint=Vector2.new(.5,.5)
+        frame.Position=UDim2.fromOffset(x+side*factor*.5,y)
+        frame:SetAttribute("NeverloseLayoutManaged",true)
+        managedFrames[frame]=true
+        rectangle={center=Vector2.new(x,y),size=size,frame=frame}
+        local barWidth=math.min(248,math.max(176,view.X-16))
+        bar.Size=UDim2.fromOffset(barWidth,44)
+        for index,name in ipairs({"Move","Size","Lock","Reset"})do
+            local width=(barWidth-12)/4
+            buttons[name].Size=UDim2.fromOffset(width,44);buttons[name].Position=UDim2.fromOffset((index-1)*(width+4),0)
+        end
+        bar.Position=UDim2.fromOffset(math.clamp(x,barWidth*.5+4,math.max(barWidth*.5+4,view.X-barWidth*.5-4)),y-size.Y*.5-4)
+        gui.DisplayOrder=math.max(tonumber(window.Gui.DisplayOrder)or 0,tonumber(current.gui and current.gui.DisplayOrder)or 0)+1
+        gui.Parent=(current.gui and current.gui.Parent)or window.Gui.Parent or env.player:FindFirstChildOfClass("PlayerGui")
+    end
+    local fitWrapper
+    fitWrapper=function(self,...)
+        if disposed or busy then return end
+        busy=true
+        local ok,err=pcall(oldFit,self,...)
+        if ok then ok,err=pcall(apply)end
+        busy=false
+        if not ok then error(err,0)end
+    end
+    function api.refresh()
+        if disposed then return end
+        if gesture and(not window.Visible or prefs.locked)then gesture=nil;save()end
+        window:_ApplyScale()
+    end
+    function api.get()return table.clone(prefs)end
+    function api.setZoom(value)
+        if disposed or not finite(value)then return false end
+        if prefs.locked then paint();return false end
+        prefs.zoom=math.clamp(value,.55,1);api.refresh();paint();save();return true
+    end
+    function api.setLocked(value)
+        if disposed or type(value)~="boolean"then return false end
+        prefs.locked=value;gesture=nil;paint();save();return true
+    end
+    function api.reset()
+        if disposed then return end
+        gesture=nil;prefs={zoom=1,x=.5,y=.5,locked=false};api.refresh();paint();save()
+    end
+    local function point(value)return Vector2.new(value.Position.X,value.Position.Y)end
+    local function start(kind,value)
+        if disposed or gesture or prefs.locked or not window.Visible then return end
+        if value.UserInputType~=Enum.UserInputType.Touch and value.UserInputType~=Enum.UserInputType.MouseButton1 then return end
+        api.refresh()
+        if not rectangle then return end
+        gesture={kind=kind,touch=value.UserInputType==Enum.UserInputType.Touch and value or nil,start=point(value),center=rectangle.center,size=rectangle.size,zoom=prefs.zoom,frame=rectangle.frame,view=viewport()}
+    end
+    connect(buttons.Move.InputBegan,function(value)start("move",value)end)
+    connect(buttons.Size.InputBegan,function(value)start("size",value)end)
+    connect(buttons.Lock.Activated,function()api.setLocked(not prefs.locked)end)
+    connect(buttons.Reset.Activated,api.reset)
+    connect(input.InputChanged,function(value)
+        local active=gesture
+        if not active or disposed then return end
+        if not window.Visible or prefs.locked or surface().frame~=active.frame or viewport()~=active.view then gesture=nil;save();return end
+        if active.touch and value~=active.touch then return end
+        if not active.touch and value.UserInputType~=Enum.UserInputType.MouseMovement then return end
+        if value.UserInputType~=Enum.UserInputType.Touch and value.UserInputType~=Enum.UserInputType.MouseMovement then return end
+        local delta=point(value)-active.start
+        if active.kind=="move"then
+            local view=viewport();local center=active.center+delta
+            prefs.x=math.clamp(center.X/view.X,0,1);prefs.y=math.clamp(center.Y/view.Y,0,1)
+        else prefs.zoom=math.clamp(active.zoom*(1+(delta.X+delta.Y)/math.max(1,active.size.X+active.size.Y)),.55,1)end
+        api.refresh();paint()
+    end)
+    connect(input.InputEnded,function(value)
+        if not gesture then return end
+        if(gesture.touch and value==gesture.touch)or(not gesture.touch and value.UserInputType==Enum.UserInputType.MouseButton1)then gesture=nil;save()end
+    end)
+    if input.WindowFocusReleased then connect(input.WindowFocusReleased,function()gesture=nil;save()end)end
+    local oldVisible=window.SetVisible
+    local visibleWrapper=function(self,value,...)
+        if not value then gesture=nil;bar.Visible=false;save()end
+        local result=oldVisible(self,value,...)
+        if value then api.refresh()end
+        return result
+    end
+    window._ApplyScale=fitWrapper;window.SetVisible=visibleWrapper;window.LayoutController=api
+    connect(run.RenderStepped,function()
+        if disposed then return end
+        bar.Visible=window.Visible==true
+        if not window.Visible and gesture then gesture=nil;save()end
+    end)
+    function api.cleanup()
+        if disposed then return end
+        save();disposed=true;gesture=nil
+        for _,connection in ipairs(connections)do connection:Disconnect()end
+        if window._ApplyScale==fitWrapper then window._ApplyScale=oldFit end
+        if window.SetVisible==visibleWrapper then window.SetVisible=oldVisible end
+        if window.LayoutController==api then window.LayoutController=nil end
+        for frame in pairs(managedFrames)do pcall(function()frame:SetAttribute("NeverloseLayoutManaged",nil)end)end
+        gui:Destroy()
+    end
+    if window.Gui.Destroying then connect(window.Gui.Destroying,api.cleanup)end
+    api.refresh();paint()
+    return api
+end
+]=],
 ["Neverlose-minesweeper-core.luau"]=[=[
 local api={}
 function api.solve(cells,options)
@@ -13213,6 +13421,7 @@ return function(UI,environment)
             return false,tostring(err)
         end
         savePreference()
+        if win.LayoutController then win.LayoutController.refresh()end
         local selector=self.Flags and self.Flags.menu_theme
         if selector and selector.Value~=self.MenuTheme then selector:Set(self.MenuTheme,true)end
         return true
@@ -13255,6 +13464,13 @@ return function(UI,environment)
             return category
         end
         win._classicSetVisible=win.SetVisible
+        win.GetMenuSurface=function(window)
+            if nativeWindow and UI.MenuTheme==names[2]then
+                local side=nativeWindow.Items.LeftTabs
+                return {frame=nativeWindow.Items.MainFrame.Instance,scale=scale,side=side and side.Instance.Size.X.Offset or 0,gui=native.Holder.Instance}
+            end
+            return {frame=window.Main,scale=window.Scale,side=0,gui=window.Gui}
+        end
         win.SetVisible=function(window,value)
             if native and UI.MenuTheme==names[2]then nativeWindow:SetOpen(value)
             else window._classicSetVisible(window,value)end
@@ -13362,10 +13578,10 @@ end
 LoadConfigStore()
 
 local T = {
-	Window    = Color3.fromRGB(19, 20, 23),
-	Panel     = Color3.fromRGB(23, 24, 27),
-	Group     = Color3.fromRGB(28, 29, 33),
-	Popup     = Color3.fromRGB(26, 27, 31),
+	Window    = Color3.fromRGB(16, 6, 43),
+	Panel     = Color3.fromRGB(19, 11, 48),
+	Group     = Color3.fromRGB(23, 15, 54),
+	Popup     = Color3.fromRGB(20, 11, 48),
 	Field     = Color3.fromRGB(34, 35, 40),
 	FieldHi   = Color3.fromRGB(41, 42, 48),
 	Nav       = Color3.fromRGB(37, 38, 43),
@@ -15703,6 +15919,7 @@ function Window:_SetupDrag()
 	end
 
 	table.insert(self._conns, UserInputService.InputBegan:Connect(function(i)
+		if self.LayoutController then return end
 		if i.UserInputType ~= Enum.UserInputType.MouseButton1 and i.UserInputType ~= Enum.UserInputType.Touch then
 			return
 		end
@@ -15722,6 +15939,7 @@ function Window:_SetupDrag()
 		startPos = main.Position
 	end))
 	table.insert(self._conns, UserInputService.InputChanged:Connect(function(i)
+		if self.LayoutController then dragging=false;return end
 		if not dragging or(dragTouch and i~=dragTouch)then
 			return
 		end
